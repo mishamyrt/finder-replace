@@ -9,7 +9,7 @@
       <img src="https://github.com/mishamyrt/finder-replace/actions/workflows/qa.yml/badge.svg" />
   </a>
   <a href="https://github.com/mishamyrt/finder-replace/releases/latest">
-    <img src="https://img.shields.io/github/v/tag/mishamyrt/finder-replace?label=version"
+    <img src="https://img.shields.io/github/v/tag/mishamyrt/finder-replace?label=version" />
   </a>
 </p>
 

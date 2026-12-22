@@ -2,9 +2,12 @@
 #include <assert.h>
 #include <libproc.h>
 #include <stdio.h>
+#include <time.h>
 
 static AXError hit_errors[3];
 static int hit_calls;
+static uint64_t now_ns;
+static uint64_t hit_delay_ns;
 static AXUIElementRef hit_element;
 static float last_timeout;
 static CFTypeRef configured_path;
@@ -17,6 +20,7 @@ static CGRect display_bounds[] = {
     {{0, 0}, {1920, 1080}},
     {{204, 1080}, {1512, 982}},
     {{-1280, 0}, {1280, 1024}},
+    {{1920, -982}, {1512, 982}},
 };
 static CGError display_error;
 
@@ -50,6 +54,7 @@ static CFPropertyListRef fake_preference(
 static AXError
 fake_hit_test(AXUIElementRef application, float x, float y, AXUIElementRef *out) {
     (void)application;
+    now_ns += hit_delay_ns;
     hit_point = CGPointMake(x, y);
     if (hit_calls == 0) {
         first_hit_point = hit_point;
@@ -100,6 +105,7 @@ fake_attribute(AXUIElementRef element, CFStringRef name, CFTypeRef *value) {
     return *value ? kAXErrorSuccess : kAXErrorNoValue;
 }
 
+#define clock_gettime_nsec_np(clock) now_ns
 #define AXUIElementGetPid fake_pid
 #define proc_pidpath fake_pidpath
 #define AXUIElementCopyAttributeValue fake_attribute
@@ -111,6 +117,7 @@ fake_attribute(AXUIElementRef element, CFStringRef name, CFTypeRef *value) {
 #define main app_main
 #include "finder-replace.c"
 #undef main
+#undef clock_gettime_nsec_np
 #undef AXUIElementGetPid
 #undef proc_pidpath
 #undef AXUIElementCopyAttributeValue
@@ -151,7 +158,10 @@ int main(void) {
         {{520.25, 2061.999}, {520.25, 2054}},
         {{520.25, 2061.5}, {520.25, 2054}},
         {{521, 2061}, {521, 2054}},
+        {{521, 2056.99}, {521, 2056.99}},
         {{1920, 500}, {1912, 500}},
+        {{1915, 500}, {1912, 500}},
+        {{1914.99, 500}, {1914.99, 500}},
         {{1919.999, 500.25}, {1912, 500.25}},
         {{1716, 2062}, {1708, 2054}},
         {{1715.999, 2061.999}, {1708, 2054}},
@@ -179,12 +189,11 @@ int main(void) {
     hit_element = AXUIElementCreateSystemWide();
     hit_errors[0] = kAXErrorCannotComplete;
     hit_errors[1] = kAXErrorSuccess;
-    uint64_t deadline =
-        clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + AX_SEARCH_BUDGET_NS;
+    uint64_t deadline = now_ns + AX_SEARCH_BUDGET_NS;
     AXUIElementRef recovered = element_at(CGPointMake(521, 2061.5), deadline);
     assert(recovered == hit_element && hit_calls == 2);
     assert(CGPointEqualToPoint(hit_point, CGPointMake(521, 2061.5)));
-    assert(last_timeout > 0 && last_timeout <= AX_TIMEOUT_SECONDS);
+    assert(last_timeout == 0.1f);
     CFRelease(recovered);
 
     hit_calls = 0;
@@ -201,18 +210,31 @@ int main(void) {
     assert(element_at(CGPointZero, deadline) == NULL && hit_calls == 1);
     hit_calls = 0;
     assert(element_at(CGPointZero, 0) == NULL && hit_calls == 0);
-    // Reproduce the measured five-point gap; check live Finder identification.
-    dock_strip = true;
+
     hit_url = CFURLCreateWithString(
         NULL,
         CFSTR("file:///System/Library/CoreServices/Finder.app/"),
         NULL
     );
+    // AX returned -25200 at the bottom of the display above the main one.
+    hit_errors[0] = kAXErrorFailure;
+    hit_errors[1] = kAXErrorSuccess;
     hit_calls = 0;
-    assert(finder_at(CGPointMake(479.5, 2061.984375)));
-    assert(hit_calls == 2);
-    assert(CGPointEqualToPoint(first_hit_point, CGPointMake(479.5, 2061.984375)));
-    assert(CGPointEqualToPoint(hit_point, CGPointMake(479.5, 2054)));
+    assert(finder_at(CGPointMake(2263.4453125, -0.015625)) && hit_calls == 2);
+    assert(CGPointEqualToPoint(hit_point, CGPointMake(2263.4453125, -8)));
+    hit_calls = 0;
+    assert(!finder_at(CGPointMake(2263.4453125, -26)) && hit_calls == 1);
+
+    // Reproduce the measured five-point gap.
+    dock_strip = true;
+    const CGFloat strip_y[] = {2057, 2058, 2059, 2060, 2061.984375, 2062};
+    for (size_t i = 0; i < sizeof(strip_y) / sizeof(strip_y[0]); ++i) {
+        CGPoint point = CGPointMake(479.5, strip_y[i]);
+        hit_calls = 0;
+        assert(finder_at(point) && hit_calls == 2);
+        assert(CGPointEqualToPoint(first_hit_point, point));
+        assert(CGPointEqualToPoint(hit_point, CGPointMake(479.5, 2054)));
+    }
     hit_is_dock = false;
     hit_calls = 0;
     assert(!finder_at(CGPointMake(479.5, 2061.984375)) && hit_calls == 2);
@@ -229,7 +251,7 @@ int main(void) {
     hit_url = NULL;
     dock_strip = false;
 
-    // Preserve a successful original edge hit; only NoValue permits projection.
+    // Preserve a successful original edge hit.
     hit_calls = 0;
     hit_errors[0] = kAXErrorSuccess;
     recovered = element_at(CGPointMake(521, 2061.5), deadline);
@@ -251,6 +273,16 @@ int main(void) {
     hit_calls = 0;
     hit_errors[0] = kAXErrorAPIDisabled;
     assert(element_at(CGPointMake(521, 2061.5), deadline) == NULL && hit_calls == 1);
+
+    // A slow app gets one timeout across both hit-test attempts.
+    hit_errors[0] = hit_errors[1] = kAXErrorCannotComplete;
+    hit_calls = 0;
+    hit_delay_ns = 100000000;
+    assert(!finder_at(CGPointZero) && hit_calls == 1);
+    hit_calls = 0;
+    hit_delay_ns = 40000000;
+    assert(!finder_at(CGPointZero) && hit_calls == 2);
+    assert(last_timeout == 0.06f);
     CFRelease(hit_element);
 
     bool active = false;
@@ -270,18 +302,11 @@ int main(void) {
     assert(mouse_action(&active, kCGEventLeftMouseDown, false) == PASS);
     assert(mouse_action(&active, kCGEventLeftMouseUp, false) == PASS);
 
-    CFURLRef finder = CFURLCreateWithString(
-        NULL,
-        CFSTR("file:///System/Library/CoreServices/Finder.app/"),
-        NULL
-    );
     CFURLRef other =
         CFURLCreateWithString(NULL, CFSTR("file:///Applications/Finder.app/"), NULL);
-    assert(finder_url(finder));
     assert(!finder_url(other));
     assert(!finder_url(NULL));
     assert(!finder_url(CFSTR("Finder")));
-    CFRelease(finder);
     CFRelease(other);
     puts(
         "OK: display edges, AX retry and deadline, click pairing, drag, double "

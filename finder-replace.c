@@ -12,7 +12,7 @@
 
 #define PREFERENCES_DOMAIN CFSTR("co.myrt.finder-replace")
 #define DOCK_PATH "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
-#define AX_TIMEOUT_SECONDS 0.1f
+#define AX_TIMEOUT_NS UINT64_C(100000000)
 #define AX_SEARCH_BUDGET_NS UINT64_C(250000000)
 
 static AXUIElementRef system_ax;
@@ -69,12 +69,13 @@ static bool ax_time_left(uint64_t deadline) {
         }
         return false;
     }
-    float timeout = (float)(deadline - now) / 1e9f;
-    if (timeout > AX_TIMEOUT_SECONDS) {
-        timeout = AX_TIMEOUT_SECONDS;
+    uint64_t timeout = deadline - now;
+    if (timeout > AX_TIMEOUT_NS) {
+        timeout = AX_TIMEOUT_NS;
     }
 
-    return AXUIElementSetMessagingTimeout(system_ax, timeout) == kAXErrorSuccess;
+    return AXUIElementSetMessagingTimeout(system_ax, timeout / 1e9f) ==
+           kAXErrorSuccess;
 }
 
 static CFTypeRef
@@ -127,10 +128,10 @@ static CGPoint ax_screen_point(CGPoint point) {
             // Observed Dock AX items stop 5 points before the screen edge.
             // ponytail: probe 8 points inward; use live item geometry if the gap
             // grows.
-            adjusted.x = point.x >= CGRectGetMaxX(bounds) - 1
+            adjusted.x = point.x >= CGRectGetMaxX(bounds) - 5
                              ? CGRectGetMaxX(bounds) - 8
                              : point.x;
-            adjusted.y = point.y >= CGRectGetMaxY(bounds) - 1
+            adjusted.y = point.y >= CGRectGetMaxY(bounds) - 5
                              ? CGRectGetMaxY(bounds) - 8
                              : point.y;
             // Prefer the containing screen over its neighbor at a shared edge.
@@ -170,7 +171,7 @@ static AXUIElementRef element_at(CGPoint point, uint64_t deadline) {
             retried = true;
             continue;
         }
-        if (error == kAXErrorNoValue) {
+        if (error == kAXErrorNoValue || error == kAXErrorFailure) {
             CGPoint adjusted = ax_screen_point(point);
             if (!CGPointEqualToPoint(point, adjusted)) {
                 point = adjusted;
@@ -183,9 +184,10 @@ static AXUIElementRef element_at(CGPoint point, uint64_t deadline) {
 }
 
 static bool finder_at(CGPoint point) {
-    uint64_t deadline =
-        clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + AX_SEARCH_BUDGET_NS;
-    AXUIElementRef element = element_at(point, deadline);
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint64_t deadline = start + AX_SEARCH_BUDGET_NS;
+    // Every plain click waits here, so all hit-test attempts share one timeout.
+    AXUIElementRef element = element_at(point, start + AX_TIMEOUT_NS);
     if (!element) {
         return false;
     }

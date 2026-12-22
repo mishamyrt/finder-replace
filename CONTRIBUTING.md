@@ -41,15 +41,17 @@ modified/right-clicks, and Dock hiding or magnification.
 - `.github/workflows/qa.yml`: builds and tests on branch pushes and pull requests.
 - `.github/workflows/release.yml`: builds tagged releases and updates the tap.
 
-Keep the event callback bounded. AX requests have a 100 ms timeout within a
-250 ms search budget, with at most six ancestors checked. Hit-testing retries
-`kAXErrorCannotComplete` once; failures pass the click through.
-When AX returns `kAXErrorNoValue` in the last point at a bottom/right display
-edge, hit-testing probes eight points inside the edge to cross the observed
-five-point gap below Dock's AX items. This fallback shares the search budget
-and still requires a Dock item with Finder's URL. Successful original hits are
-unchanged; shared edges use the containing display. Debug output includes both
-coordinates without rounding them to integers.
+Keep the event callback bounded. All hit-test attempts share 100 ms of the
+250 ms search budget. A `kAXErrorCannotComplete` gets one retry if time remains.
+Each subsequent AX request has a 100 ms limit within the remaining search
+budget, with at most six elements checked.
+
+When AX returns `kAXErrorNoValue` or `kAXErrorFailure` within five points of a
+bottom or right display edge, hit-testing probes eight points inside the edge
+to cross the gap below Dock's AX items. This fallback still requires a Dock item with
+Finder's URL. Successful original hits are unchanged. Shared edges use the
+containing display. Debug output includes both coordinates without rounding
+them to integers.
 
 Finder is identified by its Dock process, AX role, and application URL, not its
 localized name. There is no polling or cached icon rectangle. A captured press
